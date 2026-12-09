@@ -2,6 +2,7 @@ use crate::{NVIM, cargo_toml::CargoToml, env_vars, process::CARGO_EXECUTABLE};
 use anyhow::{Context, Result, format_err};
 use const_format::concatcp;
 use itertools::Either;
+use regex::Regex;
 use std::{env, io, io::IsTerminal, iter, path::Path, str::FromStr, time::Duration};
 use which::which;
 
@@ -34,6 +35,27 @@ pub const COLOR_ALWAYS: &str = "always";
 pub const COLOR_NEVER: &str = "never";
 const VALID_COLORS: &[&str] = &[COLOR_AUTO, COLOR_ALWAYS, COLOR_NEVER];
 
+const FILTER: &str = "--filter=";
+
+#[derive(Debug, Clone)]
+pub struct FileFilter(Regex);
+
+impl PartialEq for FileFilter {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl FileFilter {
+    pub fn new(pattern: &str) -> Result<Self> {
+        Ok(Self(Regex::new(pattern)?))
+    }
+
+    pub fn is_match(&self, file_name: &str) -> bool {
+        self.0.is_match(file_name)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Options {
     cargo_args: Vec<String>,
@@ -48,6 +70,7 @@ pub struct Options {
     pub show_dependencies_warnings: bool,
     pub open_in_external_app: String,
     pub open_in_external_app_on_warnings: bool,
+    pub file_filters: Vec<FileFilter>,
     pub help: bool,
     pub version: bool,
     pub keep_going: bool,
@@ -80,6 +103,7 @@ impl Default for Options {
                 .unwrap_or_default()
                 .to_owned(),
             open_in_external_app_on_warnings: false,
+            file_filters: Vec::new(),
             help: false,
             version: false,
             keep_going: false,
@@ -101,6 +125,10 @@ impl Options {
             .into_iter()
             .chain(delimiter)
             .chain(self.args_after_app_args_delimiter.clone())
+    }
+
+    pub fn matches_file_filter(&self, file_name: &str) -> bool {
+        self.file_filters.is_empty() || self.file_filters.iter().any(|f| f.is_match(file_name))
     }
 
     pub fn from_os_env(current_exe: String, workspace_root: Option<&Path>) -> Result<Self> {
@@ -137,8 +165,20 @@ impl Options {
         )?;
         Self::parse_var(env_vars::DEPS_WARN, &mut result.show_dependencies_warnings)?;
         Self::parse_var(env_vars::EDITOR, &mut result.open_in_external_app)?;
+        result.file_filters = Self::parse_env_filter(env::var(env_vars::FILTER).ok().as_deref())?;
 
         Ok(result)
+    }
+
+    fn parse_env_filter(value: Option<&str>) -> Result<Vec<FileFilter>> {
+        match value {
+            Some(filter) if !filter.is_empty() => {
+                Ok(vec![FileFilter::new(filter).with_context(|| {
+                    format!("invalid {} value", env_vars::FILTER)
+                })?])
+            },
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn process_args(
@@ -185,6 +225,7 @@ impl Options {
         app_args_started: &mut bool,
     ) -> Result<()> {
         let mut unstable_flag_started = false;
+        let mut cli_file_filters = Vec::new();
         while let Some(arg) = passed_args.next() {
             if arg == "-Z" {
                 unstable_flag_started = true;
@@ -230,12 +271,27 @@ impl Options {
                 } else if format == SHORT_FORMAT {
                     self.short_message_format = true;
                 }
+            } else if arg == FILTER[..FILTER.len() - 1] {
+                let filter = passed_args.next().context(
+                    "the argument '--filter <REGEX>' requires a value but none was supplied",
+                )?;
+                cli_file_filters.push(FileFilter::new(&filter).with_context(|| {
+                    format!("invalid {} regex '{filter}'", &FILTER[..FILTER.len() - 1])
+                })?);
+            } else if let Some(filter) = arg.strip_prefix(FILTER) {
+                cli_file_filters.push(FileFilter::new(filter).with_context(|| {
+                    format!("invalid {} regex '{filter}'", &FILTER[..FILTER.len() - 1])
+                })?);
             } else if arg == APP_ARGS_DELIMITER {
                 *app_args_started = true;
                 break;
             } else {
                 args_before_app_args_delimiter.push(arg);
             }
+        }
+
+        if !cli_file_filters.is_empty() {
+            self.file_filters = cli_file_filters;
         }
 
         Ok(())
@@ -1008,6 +1064,156 @@ mod tests {
             "run",
             vec!["cargo-ltest", "app-arg"],
         )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn filter_args() -> Result<()> {
+        assert_options(
+            vec!["cargo-lcheck", "--filter", r"^src/foo\.rs$"],
+            vec!["check", "--message-format=json-diagnostic-rendered-ansi"],
+            vec![],
+            Options {
+                file_filters: vec![FileFilter::new(r"^src/foo\.rs$")?],
+                ..Options::default()
+            },
+            STUB_MINIMAL,
+        )?;
+
+        assert_options(
+            vec![
+                "cargo-lcheck",
+                r"--filter=^src/foo\.rs$",
+                "--filter",
+                r"bar\.rs$",
+                "--all-targets",
+            ],
+            vec![
+                "check",
+                "--message-format=json-diagnostic-rendered-ansi",
+                "--all-targets",
+            ],
+            vec![],
+            Options {
+                file_filters: vec![
+                    FileFilter::new(r"^src/foo\.rs$")?,
+                    FileFilter::new(r"bar\.rs$")?,
+                ],
+                ..Options::default()
+            },
+            STUB_MINIMAL,
+        )?;
+
+        assert_cargo_args(
+            vec!["cargo-lrun", "--", "--filter", "app-arg"],
+            vec!["run", "--message-format=json-diagnostic-rendered-ansi"],
+            vec!["--filter", "app-arg"],
+            STUB_MINIMAL,
+        )?;
+
+        assert_options(
+            vec![
+                "cargo-lrun",
+                "--filter",
+                "src/main",
+                "--",
+                "--filter",
+                "app-arg",
+            ],
+            vec!["run", "--message-format=json-diagnostic-rendered-ansi"],
+            vec!["--filter", "app-arg"],
+            Options {
+                file_filters: vec![FileFilter::new("src/main")?],
+                ..Options::default()
+            },
+            STUB_MINIMAL,
+        )?;
+
+        let missing_value = Options::default()
+            .process_args(
+                "cargo-lcheck".to_owned(),
+                to_string(vec!["cargo-lcheck", "--filter"]),
+                Some(&Path::new("tests/stubs").join(STUB_MINIMAL)),
+            )
+            .unwrap_err();
+        assert!(missing_value.to_string().contains("--filter <REGEX>"));
+
+        let invalid_separate = Options::default()
+            .process_args(
+                "cargo-lcheck".to_owned(),
+                to_string(vec!["cargo-lcheck", "--filter", "[unclosed"]),
+                Some(&Path::new("tests/stubs").join(STUB_MINIMAL)),
+            )
+            .unwrap_err();
+        assert!(invalid_separate.to_string().contains("invalid --filter"));
+
+        let invalid_equals = Options::default()
+            .process_args(
+                "cargo-lcheck".to_owned(),
+                to_string(vec!["cargo-lcheck", "--filter=[unclosed"]),
+                Some(&Path::new("tests/stubs").join(STUB_MINIMAL)),
+            )
+            .unwrap_err();
+        assert!(invalid_equals.to_string().contains("invalid --filter"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn filter_env_and_override() -> Result<()> {
+        assert_eq!(Options::parse_env_filter(None)?, vec![]);
+        assert_eq!(Options::parse_env_filter(Some(""))?, vec![]);
+        assert_eq!(
+            Options::parse_env_filter(Some("src/foo"))?,
+            vec![FileFilter::new("src/foo")?]
+        );
+        let invalid_env = Options::parse_env_filter(Some("[unclosed")).unwrap_err();
+        assert!(invalid_env.to_string().contains(env_vars::FILTER));
+
+        let stub = Path::new("tests/stubs").join(STUB_MINIMAL);
+
+        let preserved = Options {
+            file_filters: vec![FileFilter::new("from_env")?],
+            ..Options::default()
+        }
+        .process_args(
+            "cargo-lcheck".to_owned(),
+            to_string(vec!["cargo-lcheck"]),
+            Some(&stub),
+        )?;
+        assert_eq!(preserved.file_filters, vec![FileFilter::new("from_env")?]);
+
+        let overridden = Options {
+            file_filters: vec![FileFilter::new("from_env")?],
+            ..Options::default()
+        }
+        .process_args(
+            "cargo-lcheck".to_owned(),
+            to_string(vec!["cargo-lcheck", "--filter", "from_cli"]),
+            Some(&stub),
+        )?;
+        assert_eq!(overridden.file_filters, vec![FileFilter::new("from_cli")?]);
+
+        Ok(())
+    }
+
+    #[test]
+    fn matches_file_filter() -> Result<()> {
+        let empty = Options::default();
+        assert!(empty.matches_file_filter("src/anything.rs"));
+
+        let filtered = Options {
+            file_filters: vec![
+                FileFilter::new(r"^src/api/")?,
+                FileFilter::new(r"options\.rs$")?,
+            ],
+            ..Options::default()
+        };
+        assert!(filtered.matches_file_filter("src/api/routes.rs"));
+        assert!(filtered.matches_file_filter("src/options.rs"));
+        assert!(!filtered.matches_file_filter("src/messages.rs"));
+        assert!(!filtered.matches_file_filter("tests/api/routes.rs"));
 
         Ok(())
     }
