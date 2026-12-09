@@ -16,7 +16,7 @@ atomig = { version = "0.4", features = ["derive"] }
 cargo_metadata = { version = "0.23", features = ["builder"] }
 const_format = "0.2"
 ctrlc = { version = "3", features = ["termination"] }
-itertools = "0.14"
+itertools = "0.15"
 regex = "1"
 serde = "1"
 serde_json = "1"
