@@ -76,8 +76,12 @@ pub fn run_cargo_filtered(current_exe: String) -> Result<i32> {
         )
     };
 
-    let mut parsed_messages =
-        Messages::parse_with_timeout_on_error(&mut buffers, Some(&cargo_process), &options)?;
+    let mut parsed_messages = Messages::parse_with_timeout_on_error(
+        &mut buffers,
+        Some(&cargo_process),
+        &options,
+        workspace_root,
+    )?;
 
     let exit_code = if parsed_messages.child_killed {
         buffers.writeln_to_stdout("")?;
@@ -86,6 +90,7 @@ pub fn run_cargo_filtered(current_exe: String) -> Result<i32> {
             &mut buffers,
             None,
             &options,
+            workspace_root,
         )?);
         transform_and_process_messages(
             &mut buffers,

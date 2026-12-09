@@ -62,15 +62,27 @@ impl Messages {
         buffers: &mut Buffers,
         cargo_process: Option<&CargoProcess>,
         options: &Options,
+        workspace_root: Option<&Path>,
     ) -> Result<Self> {
         let mut result = Messages::default();
         if options.help || options.version {
             return Ok(result);
         }
 
+        let mut has_matching_errors = false;
         for message in buffers.map_child_stdout_reader(Message::parse_stream) {
             match message? {
                 Message::CompilerMessage(compiler_message) => {
+                    let is_error = matches!(
+                        compiler_message.message.level,
+                        DiagnosticLevel::Ice | DiagnosticLevel::Error
+                    );
+                    if is_error && !has_matching_errors {
+                        has_matching_errors = options.file_filters.is_empty()
+                            || primary_span(&compiler_message, workspace_root).is_some_and(
+                                |(_, span)| matches_file_filter(&span, options, workspace_root),
+                            );
+                    }
                     match compiler_message.message.level {
                         DiagnosticLevel::Ice => {
                             result.internal_compiler_errors.push(compiler_message)
@@ -86,7 +98,7 @@ impl Messages {
             }
 
             if let Some(cargo_process) = cargo_process
-                && result.has_errors()
+                && has_matching_errors
                 && let Some(time_limit) = options.time_limit_after_error
             {
                 cargo_process.kill_after_timeout(time_limit);
@@ -109,10 +121,6 @@ impl Messages {
         self.non_errors.extend(other.non_errors);
         self.child_killed |= other.child_killed;
     }
-
-    fn has_errors(&self) -> bool {
-        !self.errors.is_empty() || !self.internal_compiler_errors.is_empty()
-    }
 }
 
 impl FilteredAndOrderedMessages {
@@ -123,40 +131,27 @@ impl FilteredAndOrderedMessages {
         } else {
             Either::Right(non_errors.filter(|i| i.target.src_path.starts_with(workspace_root)))
         };
-        let warnings = Self::filter_and_order_messages(warnings, workspace_root);
+        let warnings = Self::filter_and_order_messages(warnings, options, workspace_root);
 
         let errors = messages
             .internal_compiler_errors
             .into_iter()
             .chain(messages.errors);
-        let errors = Self::filter_and_order_messages(errors, workspace_root);
+        let errors = Self::filter_and_order_messages(errors, options, workspace_root);
 
         Self { errors, warnings }
     }
 
     fn filter_and_order_messages(
         messages: impl IntoIterator<Item = CompilerMessage>,
+        options: &Options,
         workspace_root: &Path,
     ) -> Vec<(CompilerMessage, Location)> {
         messages
             .into_iter()
             .flat_map(|i| {
-                let (key, span) =
-                    if i.message.level == DiagnosticLevel::Error && i.message.spans.is_empty() {
-                        parse_incomplete_message(&i, workspace_root).ok()?
-                    } else {
-                        i.message
-                            .spans
-                            .iter()
-                            .filter(|span| span.is_primary)
-                            .cloned()
-                            .map(|span| {
-                                let leaf = Self::find_leaf_project_expansion(span);
-                                (SpanKey::new(&leaf), leaf)
-                            })
-                            .min_by_key(|(key, _)| key.clone())?
-                    };
-                Some((key, span, i))
+                let (key, span) = primary_span(&i, Some(workspace_root))?;
+                matches_file_filter(&span, options, Some(workspace_root)).then_some((key, span, i))
             })
             .sorted_by_key(|(key, span, message)| {
                 let is_dependency = !message.target.src_path.starts_with(workspace_root);
@@ -177,6 +172,42 @@ impl FilteredAndOrderedMessages {
         }
         span
     }
+}
+
+fn primary_span(
+    message: &CompilerMessage,
+    workspace_root: Option<&Path>,
+) -> Option<(SpanKey, DiagnosticSpan)> {
+    if message.message.level == DiagnosticLevel::Error && message.message.spans.is_empty() {
+        parse_incomplete_message(message, workspace_root?).ok()
+    } else {
+        message
+            .message
+            .spans
+            .iter()
+            .filter(|span| span.is_primary)
+            .cloned()
+            .map(|span| {
+                let leaf = FilteredAndOrderedMessages::find_leaf_project_expansion(span);
+                (SpanKey::new(&leaf), leaf)
+            })
+            .min_by_key(|(key, _)| key.clone())
+    }
+}
+
+fn matches_file_filter(
+    span: &DiagnosticSpan,
+    options: &Options,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if options.file_filters.is_empty() {
+        return true;
+    }
+    let file_name = workspace_root
+        .and_then(|root| Path::new(&span.file_name).strip_prefix(root).ok())
+        .and_then(|relative| relative.to_str())
+        .unwrap_or(&span.file_name);
+    options.matches_file_filter(file_name)
 }
 
 fn parse_incomplete_message(
@@ -293,5 +324,216 @@ impl SpanKey {
             line: span.line_start,
             column: span.column_start,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::options::FileFilter;
+    use pretty_assertions::assert_eq;
+    use std::path::PathBuf;
+
+    fn make_compiler_message(
+        workspace_root: &Path,
+        file_name: &str,
+        line: usize,
+        level: &str,
+        text: &str,
+    ) -> CompilerMessage {
+        let src_path = workspace_root.join("src/lib.rs");
+        serde_json::from_value(serde_json::json!({
+            "package_id": "test 0.1.0 (path+file:///workspace)",
+            "manifest_path": workspace_root.join("Cargo.toml"),
+            "target": {
+                "kind": ["lib"],
+                "crate_types": ["lib"],
+                "name": "test",
+                "src_path": src_path,
+                "edition": "2024",
+                "doc": true,
+                "doctest": true,
+                "test": true
+            },
+            "message": {
+                "rendered": text,
+                "message": text,
+                "code": null,
+                "level": level,
+                "spans": [{
+                    "file_name": file_name,
+                    "byte_start": 0,
+                    "byte_end": 1,
+                    "line_start": line,
+                    "line_end": line,
+                    "column_start": 1,
+                    "column_end": 2,
+                    "is_primary": true,
+                    "text": [],
+                    "label": null,
+                    "suggested_replacement": null,
+                    "suggestion_applicability": null,
+                    "expansion": null
+                }],
+                "children": []
+            }
+        }))
+        .expect("valid compiler message")
+    }
+
+    #[test]
+    fn filters_errors_warnings_and_locations_by_regex() -> Result<()> {
+        let workspace_root = Path::new("/tmp/my-workspace");
+        let messages = Messages {
+            errors: vec![
+                make_compiler_message(workspace_root, "src/foo.rs", 10, "error", "err foo"),
+                make_compiler_message(workspace_root, "src/bar.rs", 20, "error", "err bar"),
+                make_compiler_message(workspace_root, "src/baz.rs", 30, "error", "err baz"),
+            ],
+            non_errors: vec![
+                make_compiler_message(workspace_root, "src/foo.rs", 5, "warning", "warn foo"),
+                make_compiler_message(workspace_root, "src/bar.rs", 15, "warning", "warn bar"),
+            ],
+            ..Messages::default()
+        };
+
+        let mut options = Options::default();
+        options.file_filters = vec![
+            FileFilter::new(r"^src/foo\.rs$")?,
+            FileFilter::new(r"baz\.rs$")?,
+        ];
+        options.show_warnings_if_errors_exist = true;
+        options.open_in_external_app_on_warnings = true;
+        options.ascending_messages_order = true;
+
+        let transformed = TransformedMessages::transform(messages, &options, workspace_root)?;
+        let paths: Vec<PathBuf> = transformed
+            .locations_in_consistent_order
+            .into_iter()
+            .map(|loc| loc.path)
+            .collect();
+
+        assert_eq!(transformed.messages.len(), 3);
+        assert_eq!(
+            paths,
+            vec![
+                workspace_root.join("src/baz.rs"),
+                workspace_root.join("src/foo.rs"),
+                workspace_root.join("src/foo.rs"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn filtered_out_errors_do_not_hide_matching_warnings() -> Result<()> {
+        let workspace_root = Path::new("/tmp/my-workspace");
+        let messages = Messages {
+            errors: vec![make_compiler_message(
+                workspace_root,
+                "src/other.rs",
+                10,
+                "error",
+                "err other",
+            )],
+            non_errors: vec![make_compiler_message(
+                workspace_root,
+                "src/target.rs",
+                5,
+                "warning",
+                "warn target",
+            )],
+            ..Messages::default()
+        };
+
+        let mut options = Options::default();
+        options.file_filters = vec![FileFilter::new("target")?];
+        options.show_warnings_if_errors_exist = false;
+        options.open_in_external_app_on_warnings = true;
+
+        let transformed = TransformedMessages::transform(messages, &options, workspace_root)?;
+        assert_eq!(transformed.messages.len(), 1);
+        assert_eq!(transformed.locations_in_consistent_order.len(), 1);
+        assert_eq!(
+            transformed.locations_in_consistent_order[0].path,
+            workspace_root.join("src/target.rs")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn strips_workspace_root_before_matching_absolute_spans() -> Result<()> {
+        let workspace_root = Path::new("/tmp/secret-workspace");
+        let messages = Messages {
+            errors: vec![
+                make_compiler_message(
+                    workspace_root,
+                    "/tmp/secret-workspace/src/foo.rs",
+                    1,
+                    "error",
+                    "err foo",
+                ),
+                make_compiler_message(
+                    workspace_root,
+                    "/tmp/secret-workspace/src/bar.rs",
+                    2,
+                    "error",
+                    "err bar",
+                ),
+            ],
+            ..Messages::default()
+        };
+
+        let mut anchored_options = Options::default();
+        anchored_options.file_filters = vec![FileFilter::new(r"^src/foo\.rs$")?];
+        let transformed =
+            TransformedMessages::transform(messages, &anchored_options, workspace_root)?;
+        assert_eq!(transformed.messages.len(), 1);
+        assert_eq!(
+            transformed.locations_in_consistent_order[0].path,
+            workspace_root.join("src/foo.rs")
+        );
+
+        let messages = Messages {
+            errors: vec![make_compiler_message(
+                workspace_root,
+                "/tmp/secret-workspace/src/bar.rs",
+                2,
+                "error",
+                "err bar",
+            )],
+            ..Messages::default()
+        };
+        let mut workspace_name_filter = Options::default();
+        workspace_name_filter.file_filters = vec![FileFilter::new("secret-workspace")?];
+        let transformed =
+            TransformedMessages::transform(messages, &workspace_name_filter, workspace_root)?;
+        assert!(transformed.messages.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn msg_limit_applies_after_file_filter() -> Result<()> {
+        let workspace_root = Path::new("/tmp/my-workspace");
+        let messages = Messages {
+            errors: vec![
+                make_compiler_message(workspace_root, "src/a.rs", 1, "error", "err a"),
+                make_compiler_message(workspace_root, "src/b.rs", 2, "error", "err b"),
+                make_compiler_message(workspace_root, "src/c.rs", 3, "error", "err c"),
+            ],
+            ..Messages::default()
+        };
+
+        let mut options = Options::default();
+        options.file_filters = vec![FileFilter::new(r"c\.rs$")?];
+        options.limit_messages = 1;
+
+        let transformed = TransformedMessages::transform(messages, &options, workspace_root)?;
+        assert_eq!(transformed.messages.len(), 1);
+        assert_eq!(
+            transformed.locations_in_consistent_order[0].path,
+            workspace_root.join("src/c.rs")
+        );
+        Ok(())
     }
 }

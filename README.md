@@ -92,6 +92,11 @@ This tool is especially useful in combination with [cargo-watch](https://crates.
 - empty (`""`) means don't run external app
 - when Neovim is installed `"_cargo-limit-open-in-nvim"` is default, otherwise `""` is default
 
+### CARGO_FILTER
+- only show compiler messages (and open editor locations) for files matching the regex
+- empty (`""`) means no filter, which is default
+- can also be set/overridden on the command line via `--filter <REGEX>` (repeatable; keeps files matching any rule)
+
 </p>
 </details>
 
