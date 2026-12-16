@@ -1,4 +1,4 @@
-//! **Documentation is [here](https://github.com/cargo-limit/cargo-limit#readme).**
+//! **Documentation is [here](https://gitworkshop.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit#cargo-limit).**
 
 #[doc(hidden)]
 pub mod env_vars;

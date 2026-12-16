@@ -1,13 +1,13 @@
 [package]
 categories = ["command-line-utilities", "development-tools::cargo-plugins"]
 description = "Cargo with less noise: warnings are skipped until errors are fixed, Neovim integration, etc."
-documentation = "https://github.com/cargo-limit/cargo-limit#readme"
+documentation = "https://gitworkshop.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit#cargo-limit"
 edition = "2024"
 keywords = ["cargo", "neovim", "filter", "wrapper", "dedup"]
 license = "MIT OR Apache-2.0"
 name = "cargo-limit"
 readme = "README.md"
-repository = "https://github.com/cargo-limit/cargo-limit"
+repository = "https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git"
 version = "0.0.13"
 
 [dependencies]

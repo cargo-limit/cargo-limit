@@ -35,7 +35,7 @@ cargo install --locked cargo-limit
 
 ### From git
 ```
-cargo install --locked --force --git https://github.com/cargo-limit/cargo-limit
+cargo install --locked --force --git https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git
 ```
 
 Windows users might need to [install](https://rust-lang.github.io/rustup/installation/windows-msvc.html#manual-install) MSVC build tools and run `rustup default stable-x86_64-pc-windows-msvc` first.
@@ -127,7 +127,7 @@ nvim +PlugInstall +UpdateRemotePlugins +qa
 Requires `nvim >= 0.12`.
 
 ```lua
-vim.pack.add({ 'https://github.com/cargo-limit/cargo-limit' })
+vim.pack.add({ 'https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git' })
 ```
 
 and run

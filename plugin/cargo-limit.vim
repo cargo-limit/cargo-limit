@@ -81,7 +81,7 @@ fun! s:maybe_setup_handlers() abort
     let s:deprecated_cargo_limit_open = funcref('g:CargoLimitOpen')
     call s:log_warn(
       \ 'g:CargoLimitOpen is deprecated, please migrate to g:CargoLimitUpdate:',
-      \ 'https://github.com/cargo-limit/cargo-limit#text-editoride-integrations'
+      \ 'https://gitworkshop.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit#text-editoride-integrations'
       \ )
   end
 
