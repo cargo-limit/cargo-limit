@@ -84,6 +84,18 @@ fn linker_error() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn warnings_are_skipped_when_build_script_fails() -> Result<()> {
+    let data = check_with(
+        "cargo-llcheck",
+        &[],
+        "build_script_error",
+        Warnings::default(),
+    )?;
+    assert_count(&data, DiagnosticLevel::Warning, 0);
+    Ok(())
+}
+
 fn check(project: &str) -> Result<EditorData> {
     check_with("cargo-llcheck", &[], project, Warnings::default())?;
     check_with("cargo-lltest", &["--no-run"], project, Warnings::default())
