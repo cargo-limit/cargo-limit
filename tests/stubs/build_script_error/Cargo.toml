@@ -1,0 +1,6 @@
+[package]
+name = "build_script_error"
+edition = "2024"
+
+[build-dependencies]
+helper = { path = "helper" }

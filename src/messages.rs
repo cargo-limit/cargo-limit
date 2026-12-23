@@ -8,13 +8,14 @@ use cargo_metadata::{
 };
 use itertools::{Either, Itertools};
 use process::CargoProcess;
-use std::path::Path;
+use std::{iter::empty, path::Path};
 
 #[derive(Default, Debug)]
 pub struct Messages {
     internal_compiler_errors: Vec<CompilerMessage>,
     errors: Vec<CompilerMessage>,
     non_errors: Vec<CompilerMessage>,
+    build_failed: bool,
     pub child_killed: bool,
 }
 
@@ -91,7 +92,8 @@ impl Messages {
                         _ => result.non_errors.push(compiler_message),
                     }
                 },
-                Message::BuildFinished(_) => {
+                Message::BuildFinished(build) => {
+                    result.build_failed = !build.success;
                     break;
                 },
                 _ => (),
@@ -119,13 +121,25 @@ impl Messages {
             .extend(other.internal_compiler_errors);
         self.errors.extend(other.errors);
         self.non_errors.extend(other.non_errors);
+        self.build_failed |= other.build_failed;
         self.child_killed |= other.child_killed;
     }
 }
 
 impl FilteredAndOrderedMessages {
     fn filter(messages: Messages, options: &Options, workspace_root: &Path) -> Self {
-        let non_errors = messages.non_errors.into_iter();
+        let non_errors = if messages.build_failed
+            && messages.internal_compiler_errors.is_empty()
+            && messages.errors.is_empty()
+            && !options.show_warnings_if_errors_exist
+        {
+            // A build can fail without any compiler error, e.g. in a build script.
+            // Cargo reports it directly to stderr, so warnings must not bury it.
+            Either::Left(empty())
+        } else {
+            Either::Right(messages.non_errors.into_iter())
+        };
+
         let warnings = if options.show_dependencies_warnings {
             Either::Left(non_errors)
         } else {
