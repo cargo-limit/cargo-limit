@@ -8,7 +8,7 @@ use cargo_metadata::{
 };
 use itertools::{Either, Itertools};
 use process::CargoProcess;
-use std::path::Path;
+use std::{iter::empty, path::Path};
 
 #[derive(Default, Debug)]
 pub struct Messages {
@@ -127,18 +127,19 @@ impl Messages {
 }
 
 impl FilteredAndOrderedMessages {
-    fn filter(mut messages: Messages, options: &Options, workspace_root: &Path) -> Self {
-        // A build can fail without any compiler error, e.g. in a build script.
-        // Cargo reports it directly to stderr, so warnings must not bury it.
-        if messages.build_failed
+    fn filter(messages: Messages, options: &Options, workspace_root: &Path) -> Self {
+        let non_errors = if messages.build_failed
             && messages.internal_compiler_errors.is_empty()
             && messages.errors.is_empty()
             && !options.show_warnings_if_errors_exist
         {
-            messages.non_errors.clear();
-        }
+            // A build can fail without any compiler error, e.g. in a build script.
+            // Cargo reports it directly to stderr, so warnings must not bury it.
+            Either::Left(empty())
+        } else {
+            Either::Right(messages.non_errors.into_iter())
+        };
 
-        let non_errors = messages.non_errors.into_iter();
         let warnings = if options.show_dependencies_warnings {
             Either::Left(non_errors)
         } else {
