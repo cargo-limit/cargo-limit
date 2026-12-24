@@ -35,8 +35,10 @@ cargo install --locked cargo-limit
 
 ### From git
 ```
-cargo install --locked --force --git https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git
+cargo install --locked --force --git https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git cargo-limit
 ```
+
+Or from another git [mirror](https://gitplaza.net/efc2b6e59480f0e55cc87c69af06b6d1a11fa25e4ea95a439878c41799c53c19/cargo-limit).
 
 Windows users might need to [install](https://rust-lang.github.io/rustup/installation/windows-msvc.html#manual-install) MSVC build tools and run `rustup default stable-x86_64-pc-windows-msvc` first.
 

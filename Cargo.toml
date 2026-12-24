@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 name = "cargo-limit"
 readme = "README.md"
 repository = "https://relay.ngit.dev/npub1alptdev5srcw2hxg03567p4k6xs3lgj7f6545suc0rzp0xw98svse7rg94/cargo-limit.git"
-version = "0.0.13"
+version = "0.0.14"
 
 [dependencies]
 anyhow = "1"
